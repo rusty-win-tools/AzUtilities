@@ -1,0 +1,23 @@
+[package]
+name = "azutilities"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata.rusty]
+app = "AzUtilities"
+
+[dependencies]
+pulse_ui = { path = "ui" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rfd = "0.15"
+anyhow = "1"
+tempfile = "3"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 2
+strip = true
