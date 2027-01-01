@@ -10,14 +10,14 @@ public sealed partial class MainWindow
 {
     private readonly TextBox resourcePath = new()
     {
-        Header = "Resource ID", AcceptsReturn = true, Height = 126,
+        Header = "Azure resource path", AcceptsReturn = true, MinHeight = 142, MaxHeight = 246,
         PlaceholderText = "/subscriptions/…/resourceGroups/…/providers/…", TextWrapping = TextWrapping.Wrap,
         IsSpellCheckEnabled = false, IsTextPredictionEnabled = false, FontFamily = new FontFamily("Cascadia Mono, Consolas")
     };
     private readonly Button useSelected = new() { Content = "Use inventory selection", Visibility = Visibility.Collapsed };
     private readonly TextBox subscription = new()
     {
-        Header = "Subscription ID", AcceptsReturn = true, Height = 64, TextWrapping = TextWrapping.Wrap,
+        Header = "Subscription ID", AcceptsReturn = true, MinHeight = 64, MaxHeight = 110, TextWrapping = TextWrapping.Wrap,
         PlaceholderText = "00000000-0000-0000-0000-000000000000",
         IsSpellCheckEnabled = false, IsTextPredictionEnabled = false
     };
@@ -32,6 +32,23 @@ public sealed partial class MainWindow
     private readonly DispatcherTimer inspectDelay = new() { Interval = TimeSpan.FromMilliseconds(310) };
     private readonly DispatcherTimer queryDelay = new() { Interval = TimeSpan.FromMilliseconds(310) };
     private int inspectionDepth, queryVersion;
+
+    private static ScrollViewer ToolWorkspace(FrameworkElement editor, ContentControl output)
+    {
+        editor.VerticalAlignment = output.VerticalAlignment = VerticalAlignment.Top;
+        return new ScrollViewer
+        {
+            Padding = new(0, 0, 8, 10),
+            Content = RustyUi.Pair(editor, output, 735, .88)
+        };
+    }
+
+    private void ResetInspectionOutput()
+    {
+        idOutput.Content = string.IsNullOrWhiteSpace(resourcePath.Text)
+            ? RustyUi.Empty("\uE71B", "Inspect a resource path", "Paste an ID or use a selected resource to find its components, follow parent IDs and check for a match in the open file.")
+            : null;
+    }
 
     private void InstallInventoryDrop()
     {
@@ -65,6 +82,8 @@ public sealed partial class MainWindow
 
     private void BuildOfflineTools()
     {
+        ScrollViewer.SetVerticalScrollBarVisibility(resourcePath, ScrollBarVisibility.Auto);
+        ScrollViewer.SetVerticalScrollBarVisibility(subscription, ScrollBarVisibility.Auto);
         resourcePath.BeforeTextChanging += (_, args) =>
         {
             if (args.NewText.Length <= 4096 && !args.NewText.Contains('\0')) return;
@@ -76,7 +95,7 @@ public sealed partial class MainWindow
             inspectDelay.Stop();
             inspectionVersion++;
             inspectionDepth = 0;
-            idOutput.Content = null;
+            ResetInspectionOutput();
             if (activeView == 2 && resourcePath.Text.Trim().Length > 0) inspectDelay.Start();
         };
         inspectDelay.Tick += async (_, _) =>
@@ -95,22 +114,24 @@ public sealed partial class MainWindow
             if (resourcePath.Text.Length > 0 && await ConfirmAsync("Clear this resource ID?", "The inventory and query will not change.", "Clear"))
                 resourcePath.Text = "";
         });
-        var pathCard = Card(new StackPanel { Spacing = 10, Children =
+        var inspect = ActionButton("Inspect", () => InspectPathAsync(0), true);
+        ToolTipService.SetToolTip(inspect, "Check the ID structure (Ctrl+Enter)");
+        var pathCard = Card(new StackPanel { Spacing = 12, Children =
         {
-            Heading("Inspect an Azure resource path"),
-            Note("Paste one resource ID, not a portal URL. Only the path structure is checked, never access or live status. Up to 2,048 UTF-8 bytes."),
-            resourcePath, Line(ActionButton("Inspect", () => InspectPathAsync(0), true), useSelected, clearId)
+            resourcePath,
+            Note("Enter one ID, not a portal URL (up to 2,048 UTF-8 bytes). Only the structure is checked, never permissions or live status."),
+            RustyUi.Toolbar(inspect, useSelected, clearId)
         }});
-        views[2].Content = new ScrollViewer
-        {
-            Content = new StackPanel { Spacing = 12, Padding = new(0, 0, 10, 12), Children = { pathCard, idOutput } }
-        };
+        ResetInspectionOutput();
+        views[2].Content = ToolWorkspace(pathCard, idOutput);
 
         void ResetCommand()
         {
             queryDelay.Stop();
             queryVersion++;
-            queryOutput.Content = null;
+            queryOutput.Content = string.IsNullOrWhiteSpace(subscription.Text)
+                ? RustyUi.Empty("\uE756", "No command prepared", "Enter a subscription GUID or use one from Resource ID. Review the generated Azure CLI command here before copying it.")
+                : null;
             if (activeView == 3 && subscription.Text.Trim().Length > 0) queryDelay.Start();
         }
         subscription.BeforeTextChanging += (_, args) =>
@@ -133,22 +154,26 @@ public sealed partial class MainWindow
             pageSize.Value = 1000;
             ResetCommand();
         });
-        views[3].Content = new ScrollViewer { Content = new StackPanel { Spacing = 12, Padding = new(0, 0, 10, 12), Children =
+        var prepare = ActionButton("Prepare command", PrepareQueryAsync, true);
+        ToolTipService.SetToolTip(prepare, "Prepare a read-only command (Ctrl+Enter)");
+        var inputs = new StackPanel { Spacing = 12, Children =
         {
-            Card(new StackPanel { Spacing = 10, Children =
+            Card(new StackPanel { Spacing = 12, Children =
             {
-                Heading("Azure Resource Graph  ·  Copy only"),
-                Note("Prepare a read-only Azure CLI command for one subscription and 1–1,000 rows. This app never signs in or runs a command."),
-                subscription, pageSize, Line(ActionButton("Prepare command", PrepareQueryAsync, true), clearQuery)
+                RustyUi.Toolbar(Heading("Azure Resource Graph"), RustyUi.Badge("Copy only")),
+                RustyUi.Pair(subscription, pageSize, 535, 1.8),
+                Note("Read-only query for 1–1,000 rows in one subscription. The app never signs in or runs a command."),
+                RustyUi.Toolbar(prepare, clearQuery)
             }}),
-            queryOutput,
-            Card(new StackPanel { Spacing = 8, Children =
+            RustyUi.Inset(new StackPanel { Spacing = 8, Children =
             {
                 Heading("Review a saved response"),
-                Note("If you already have results, select the entire UTF-8 JSON response, not just the data array. The response may identify more pages. Counts here apply only to the file you open."),
+                Note("Open the full UTF-8 JSON response, not just the data array, to detect more pages. Counts cover only the file you open."),
                 ActionButton("Open saved JSON…", OpenInventoryAsync)
             }})
-        }}};
+        }};
+        ResetCommand();
+        views[3].Content = ToolWorkspace(inputs, queryOutput);
     }
 
     private async Task UseInventoryIdAsync(string id)
@@ -170,7 +195,7 @@ public sealed partial class MainWindow
         var source = snapshot;
         if (path.Trim().Length == 0)
         {
-            idOutput.Content = Note("Enter an ID or use an inventory selection.");
+            ResetInspectionOutput();
             return;
         }
         Identity id;
@@ -194,7 +219,7 @@ public sealed partial class MainWindow
         {
             Heading(depth == 0 ? "Components" : $"Parent level {depth:N0}"), Note(status)
         }};
-        var controls = Line();
+        var controls = RustyUi.Toolbar();
         if (depth > 0) controls.Children.Add(ActionButton("Back to child", () => InspectPathAsync(depth - 1)));
         if (id.Parent.Length != 0) controls.Children.Add(ActionButton("Inspect parent", () => InspectPathAsync(depth + 1), true));
         if (id.Ordinal is int ordinal && id.Page is int page && source != null)
@@ -207,10 +232,10 @@ public sealed partial class MainWindow
             })));
         }
         if (controls.Children.Count != 0) fields.Children.Add(controls);
-        fields.Children.Add(Field("Name", id.Name));
-        fields.Children.Add(Field("Type", id.Kind));
-        if (id.Provider.Length != 0) fields.Children.Add(Field("Provider", id.Provider));
-        if (id.Group.Length != 0) fields.Children.Add(Field("Resource group", id.Group));
+        var components = new List<FrameworkElement> { Field("Name", id.Name), Field("Type", id.Kind) };
+        if (id.Provider.Length != 0) components.Add(Field("Provider", id.Provider));
+        if (id.Group.Length != 0) components.Add(Field("Resource group", id.Group));
+        fields.Children.Add(RustyUi.Tiles(components, 210, 2));
         if (id.Subscription.Length != 0)
         {
             fields.Children.Add(Field("Subscription", id.Subscription));
@@ -260,10 +285,11 @@ public sealed partial class MainWindow
             FontFamily = new FontFamily("Cascadia Mono, Consolas")
         };
         AutomationProperties.SetName(preview, "Command preview. Not executed.");
-        queryOutput.Content = Card(new StackPanel { Spacing = 10, Children =
+        var copy = ActionButton("Copy command", () => CopyLocalAsync(command, "Copied the query. Nothing was run."), true);
+        queryOutput.Content = Card(new StackPanel { Spacing = 12, Children =
         {
-            Heading("Command preview"), preview,
-            ActionButton("Copy command", () => CopyLocalAsync(command, "Copied the query. Nothing was run.")),
+            WithAction(Heading("Command preview"), copy),
+            RustyUi.Inset(preview),
             Note("Review the subscription and page size before using the command outside this app. A single page may not include the whole inventory.")
         }});
     }

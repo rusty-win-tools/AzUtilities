@@ -13,6 +13,7 @@ public sealed partial class MainWindow
     private sealed record Snapshot(long Revision, string File, bool Partial, int Total, int Matches, int WithoutTags,
         string Query, bool Untagged, Scope? Scope, int Page, int Pages, Entry[] Rows);
 
+    private const double InventoryBreakpoint = 750;
     private static readonly JsonSerializerOptions InventoryJson = new(JsonSerializerDefaults.Web);
     private readonly ContentControl[] views = [new(), new(), new(), new()];
     private readonly ProgressRing progress = new() { Width = 24, Height = 24, IsActive = false };
@@ -26,7 +27,7 @@ public sealed partial class MainWindow
     private readonly Grid listPager = new();
     private readonly Grid empty = new();
     private readonly Button export = new() { Content = "Export matches…" };
-    private readonly StackPanel fileActions = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
+    private readonly Panel fileActions = RustyUi.Toolbar();
     private readonly Flyout exportReview = new();
     private string exportName = "Inventory selection";
     private Snapshot? snapshot;
@@ -49,22 +50,28 @@ public sealed partial class MainWindow
         };
         AutomationProperties.SetName(resources, "Matching resources, ordered by name");
         AutomationProperties.SetName(progress, "Processing the local file");
-        BuildInventoryFilters();
+        resources.ItemContainerStyle = StyleFor("ResultItem");
+        var header = TableHeader(ResourceColumns(RustyUi.Cell("Resource / type", muted: true),
+            RustyUi.Cell("Region / group", muted: true), RustyUi.Cell("Tags", numeric: true, muted: true)));
+        var table = WithFooter(WithHeader(header, resources), listPager);
+        results.Children.Add(RustyUi.Pair(table, details, InventoryBreakpoint, 1.1));
+        results.Children.Add(empty);
+        BuildInventoryFilters(table);
         resources.SelectionChanged += async (_, _) =>
         {
             if (updating || snapshot is not { } source || resources.SelectedItem is not FrameworkElement { Tag: Entry row }) return;
             selected = row;
             await GuardAsync(() => ShowDetailsAsync(source, row));
         };
-        results.Children.Add(Split(WithFooter(resources, listPager), details));
-        results.Children.Add(empty);
-
         fileActions.Children.Add(export);
         fileActions.Children.Add(ActionButton("Close file", CloseInventoryAsync));
         fileActions.Visibility = Visibility.Collapsed;
         export.Flyout = exportReview;
+        ToolTipService.SetToolTip(export, "Export all matching resources (Ctrl+S)");
         exportReview.Opening += (_, _) => BuildExportReview();
-        var commands = Line(progress, fileActions, ActionButton("Open JSON…", OpenInventoryAsync, true));
+        var open = ActionButton("Open JSON…", OpenInventoryAsync, true);
+        ToolTipService.SetToolTip(open, "Open a saved inventory (Ctrl+O)");
+        var commands = RustyUi.Toolbar(progress, fileActions, open);
         string[] titles = ["Inventory", "Breakdown", "Resource ID", "Export query"];
         string[] icons = ["\uE80F", "\uE9D2", "\uE71B", "\uE756"];
         for (int i = 0; i < views.Length; i++)
@@ -95,28 +102,44 @@ public sealed partial class MainWindow
         });
     }
 
-    private static StackPanel Line(params FrameworkElement[] elements)
-    {
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (var element in elements) panel.Children.Add(element);
-        return panel;
-    }
-
     private static TextBlock Note(string text)
     {
         var description = Caption(text);
         description.TextWrapping = TextWrapping.Wrap;
+        description.VerticalAlignment = VerticalAlignment.Center;
         return description;
     }
 
-    private static Grid Split(FrameworkElement left, FrameworkElement right)
+    private static Grid WithAction(FrameworkElement content, FrameworkElement action)
     {
-        var grid = new Grid { ColumnSpacing = 12 };
-        grid.ColumnDefinitions.Add(new() { Width = new GridLength(.95, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new() { Width = new GridLength(1.05, GridUnitType.Star) });
-        Grid.SetColumn(right, 1);
-        grid.Children.Add(left);
-        grid.Children.Add(right);
+        var grid = RustyUi.Cells((content, 1), (action, 1));
+        grid.ColumnDefinitions[1].Width = GridLength.Auto;
+        return grid;
+    }
+
+    private static Grid ResourceColumns(FrameworkElement resource, FrameworkElement location, FrameworkElement tags)
+    {
+        var columns = RustyUi.Cells((resource, 1.65), (location, 1.18), (tags, .6));
+        columns.ColumnDefinitions[2].MinWidth = 62;
+        columns.ColumnDefinitions[2].MaxWidth = 92;
+        return columns;
+    }
+
+    private static Border TableHeader(Grid titles)
+    {
+        var header = RustyUi.Inset(titles);
+        header.Padding = new(12, 6, 14, 6);
+        return header;
+    }
+
+    private static Grid WithHeader(FrameworkElement header, FrameworkElement content)
+    {
+        var grid = new Grid { RowSpacing = 5 };
+        grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new());
+        Grid.SetRow(content, 1);
+        grid.Children.Add(header);
+        grid.Children.Add(content);
         return grid;
     }
 
@@ -137,7 +160,7 @@ public sealed partial class MainWindow
         var next = ActionButton("Next", () => go(page + 1));
         prev.IsEnabled = page > 0;
         next.IsEnabled = page + 1 < count;
-        var text = Caption($"{page + 1:N0} of {count:N0}");
+        var text = Caption($"Page {page + 1:N0} of {count:N0}");
         text.HorizontalAlignment = HorizontalAlignment.Center;
         text.VerticalAlignment = VerticalAlignment.Center;
         var pager = Row(prev, text, next);
@@ -219,7 +242,7 @@ public sealed partial class MainWindow
         groupResults.Content = null;
         if (current == null) views[0].Content = views[1].Content = null;
         inspectionVersion++;
-        idOutput.Content = null;
+        ResetInspectionOutput();
         useSelected.Visibility = ShowIf(selected != null);
         updating = true;
         try
@@ -246,16 +269,17 @@ public sealed partial class MainWindow
         }
         else if (snapshot is not { } source)
         {
-            views[index].Content = new ScrollViewer { Content = Card(new StackPanel { Spacing = 12, Children =
+            var prompt = index == 0
+                ? RustyUi.Empty("\uE8B7", "Review a saved inventory", "Open or drop one UTF-8 JSON array, Resource Graph data page or ARM value page. Files can contain up to 25,000 resources and 16 MiB.")
+                : RustyUi.Empty("\uE9D2", "Group a saved inventory", "Open a local inventory to compare resource counts and shares by type, region, group name or subscription.");
+            views[index].Content = new ScrollViewer { Content = new StackPanel { Spacing = 12, Children =
             {
-                new FontIcon { Glyph = "\uE8B7", FontSize = 36, HorizontalAlignment = HorizontalAlignment.Left },
-                Heading("Review a saved inventory"),
-                Note("Open or drop one local UTF-8 JSON array, a Resource Graph data page or an ARM value page. Maximum 16 MiB and 25,000 resources."),
-                Note("Find untagged entries, compare regions and inspect nested IDs. No sign-in, cloud queries or automatic downloads."),
-                Line(ActionButton("Choose inventory…", OpenInventoryAsync, true),
+                prompt,
+                RustyUi.Toolbar(ActionButton("Choose inventory…", OpenInventoryAsync, true),
                     ActionButton("Inspect ID", () => { GoTo(2); return Task.CompletedTask; }),
-                    ActionButton("Prepare query", () => { GoTo(3); return Task.CompletedTask; }))
-            }}) };
+                    ActionButton("Prepare query", () => { GoTo(3); return Task.CompletedTask; })),
+                Note("The inventory stays in memory until you close or replace it. No sign-in, cloud queries or automatic downloads.")
+            }} };
         }
         else
         {
@@ -266,6 +290,10 @@ public sealed partial class MainWindow
     }
 
     private static string Display(string value) => value.Length == 0 ? "Not specified" : value;
+
+    private static Border EmptyMatches(Snapshot source) => source.Total == 0
+        ? RustyUi.Empty("\uE8A5", "Empty inventory", "Choose another file containing resource IDs.")
+        : RustyUi.Empty("\uE721", "No matching resources", "Try a shorter search or reset the filters to see the full inventory.");
 
     private static string Selection(Snapshot source)
     {
@@ -284,32 +312,29 @@ public sealed partial class MainWindow
         empty.Visibility = ShowIf(source.Rows.Length == 0);
         if (source.Rows.Length == 0)
         {
-            empty.Children.Add(Card(new StackPanel { Spacing = 8, Children =
-            {
-                Heading(source.Total == 0 ? "Empty inventory" : "No matches"),
-                Note(source.Total == 0 ? "Choose a file that contains resource IDs." : "Try a shorter search or reset the filters.")
-            }}));
+            empty.Children.Add(EmptyMatches(source));
             return;
         }
         foreach (var entry in source.Rows)
         {
-            var name = Label(entry.Name);
-            var tags = Caption(entry.Tags == 0 ? "Untagged" : $"{entry.Tags:N0} tags");
-            tags.VerticalAlignment = VerticalAlignment.Center;
-            var line = Row(new FontIcon { Glyph = "\uE74C", FontSize = 15 }, name, tags);
-            var subtitle = $"{entry.Kind.Split('/')[^1]}  ·  {Display(entry.Region)}  ·  {Display(entry.Group)}";
-            var item = new StackPanel
+            var name = RustyUi.Cell(entry.Name);
+            name.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+            var resource = new StackPanel { Spacing = 2, Children = { name, RustyUi.Cell(entry.Kind.Split('/')[^1], muted: true) } };
+            var location = new StackPanel { Spacing = 2, Children =
             {
-                Tag = entry, Spacing = 4, Padding = new(0, 7, 0, 7),
-                Children = { line, Caption(subtitle) }
-            };
-            string label = $"{entry.Name} · {subtitle} · {tags.Text}";
+                RustyUi.Cell(Display(entry.Region)), RustyUi.Cell(Display(entry.Group), muted: true)
+            }};
+            var tags = RustyUi.Cell(entry.Tags == 0 ? "Untagged" : $"{entry.Tags:N0}", numeric: true, muted: entry.Tags == 0);
+            var item = ResourceColumns(resource, location, tags);
+            item.Tag = entry;
+            string label = $"{entry.Name} · {entry.Kind} · Region: {Display(entry.Region)} · Group: {Display(entry.Group)} · Tags: {entry.Tags:N0}";
             AutomationProperties.SetName(item, label);
             ToolTipService.SetToolTip(item, new TextBlock { Text = entry.Id, TextWrapping = TextWrapping.Wrap, MaxWidth = 480 });
             resources.Items.Add(item);
         }
         resources.SelectedIndex = Math.Max(0, Array.FindIndex(source.Rows, row => row == selected));
         resources.ScrollIntoView(resources.SelectedItem);
+        listPager.Visibility = ShowIf(source.Pages > 1);
         listPager.Children.Add(Pager(source.Page, source.Pages, GoPageAsync));
     }
 
@@ -319,15 +344,19 @@ public sealed partial class MainWindow
         var name = new TextBox { Header = "New file name", Text = exportName, MaxLength = 120, IsSpellCheckEnabled = false };
         name.TextChanged += (_, _) => exportName = name.Text;
         var selection = Note(Selection(source));
-        selection.MaxLines = 4;
-        ToolTipService.SetToolTip(selection, selection.Text);
-        exportReview.Content = new StackPanel { Width = 310, Spacing = 10, Children =
+        selection.IsTextSelectionEnabled = true;
+        var extension = Note(".json");
+        extension.VerticalAlignment = VerticalAlignment.Bottom;
+        extension.Margin = new(0, 0, 0, 8);
+        var form = new StackPanel { MaxWidth = 310, Spacing = 10, Children =
         {
-            Heading($"Export {source.Matches:N0} matches"), selection,
+            Heading($"Export {source.Matches:N0} matches"),
+            RustyUi.Inset(new ScrollViewer { Content = selection, MaxHeight = 104 }),
             Note("Creates a new JSON array with IDs, derived fields, locations and tags. This is not a backup. Select a private, local folder."),
-            Row(new FontIcon { Glyph = "\uE8A5", FontSize = 16 }, name, Caption(".json")),
+            WithAction(name, extension),
             ActionButton("Choose folder…", () => ExportAsync(source, name.Text), true)
         }};
+        exportReview.Content = new ScrollViewer { Content = form, MaxHeight = Math.Clamp(Root.ActualHeight - 136, 210, 465) };
     }
 
     private Task ExportAsync(Snapshot source, string name) => RunAsync(async () =>

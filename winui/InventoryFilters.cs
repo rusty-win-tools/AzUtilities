@@ -10,12 +10,12 @@ public sealed partial class MainWindow
 {
     private sealed class InventoryPane
     {
-        public Grid Body { get; } = new() { RowSpacing = 10 };
+        public ScrollViewer Body { get; } = new();
         public Grid Status { get; } = new();
         public TextBox Search { get; } = new()
         {
             PlaceholderText = "Name, type, location, group, ID or tag=value",
-            IsTextPredictionEnabled = false, IsSpellCheckEnabled = false
+            IsTextPredictionEnabled = false, IsSpellCheckEnabled = false, Padding = new(34, 5, 10, 6)
         };
         public CheckBox Untagged { get; } = new() { Content = "Untagged only" };
         public Button Reset { get; } = new() { Content = "Reset" };
@@ -27,7 +27,7 @@ public sealed partial class MainWindow
     private bool PendingFilters => snapshot is { } source &&
         (panes[0].Search.Text.Trim() != source.Query || panes[0].Untagged.IsChecked != source.Untagged);
 
-    private void BuildInventoryFilters()
+    private void BuildInventoryFilters(Grid resourceTable)
     {
         filterDelay.Tick += async (_, _) =>
         {
@@ -39,6 +39,7 @@ public sealed partial class MainWindow
         {
             FrameworkElement content = pane == panes[0] ? results : groupResults;
             AutomationProperties.SetName(pane.Search, "Search inventory");
+            ToolTipService.SetToolTip(pane.Search, "Search by name, type, location, group, ID or tag=value (Ctrl+F)");
             ToolTipService.SetToolTip(pane.Untagged, "No tags in this file. The original resource may still have tags.");
             pane.Search.BeforeTextChanging += (_, args) =>
             {
@@ -71,16 +72,34 @@ public sealed partial class MainWindow
                 SetFilterInputs("", false);
                 await GuardAsync(() => FilterAsync(null));
             };
-            var bar = Row(new FontIcon { Glyph = "\uE721", FontSize = 16 }, pane.Search,
-                Line(ActionButton("Find", ApplySearchAsync), pane.Untagged, pane.Reset));
-            pane.Body.RowDefinitions.Add(new() { Height = GridLength.Auto });
-            pane.Body.RowDefinitions.Add(new() { Height = GridLength.Auto });
-            pane.Body.RowDefinitions.Add(new());
-            Grid.SetRow(pane.Status, 1);
-            Grid.SetRow(content, 2);
-            pane.Body.Children.Add(bar);
-            pane.Body.Children.Add(pane.Status);
-            pane.Body.Children.Add(content);
+            var search = new Grid { Children =
+            {
+                pane.Search,
+                new FontIcon { Glyph = "\uE721", FontSize = 14, Margin = new(11, 0, 0, 0),
+                    IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Left }
+            }};
+            var actions = RustyUi.Toolbar(ActionButton("Find", ApplySearchAsync), pane.Untagged, pane.Reset);
+            actions.HorizontalAlignment = HorizontalAlignment.Right;
+            var bar = RustyUi.Pair(search, actions, 610, 1.28);
+            var body = new StackPanel { Spacing = 10, Padding = new(0, 0, 6, 4), Children = { bar, pane.Status, content } };
+            pane.Body.Content = body;
+            void Fit()
+            {
+                double room = Math.Floor(pane.Body.ActualHeight - bar.ActualHeight - pane.Status.ActualHeight
+                    - body.Spacing * 2 - body.Padding.Bottom);
+                if (content == groupResults)
+                {
+                    groupResults.Height = Math.Max(320, room);
+                    return;
+                }
+                bool stack = pane.Body.ActualWidth - body.Padding.Right < InventoryBreakpoint;
+                resourceTable.Height = Math.Max(230, stack ? (room - 12) * .48 : room);
+                details.MaxHeight = Math.Max(260, stack ? (room - 12) * .52 : room);
+            }
+            pane.Body.SizeChanged += (_, _) => Fit();
+            bar.SizeChanged += (_, _) => Fit();
+            pane.Status.SizeChanged += (_, _) => Fit();
+            Fit();
         }
     }
 
@@ -103,7 +122,12 @@ public sealed partial class MainWindow
         bool current = !busy && !PendingFilters;
         export.IsEnabled = current && snapshot is { Matches: > 0 };
         resources.IsEnabled = details.IsEnabled = listPager.IsHitTestVisible = groupResults.IsEnabled = current;
-        foreach (var pane in panes) pane.Reset.IsEnabled = pane.Status.IsHitTestVisible = !busy;
+        foreach (var pane in panes)
+        {
+            pane.Status.IsHitTestVisible = !busy;
+            pane.Reset.IsEnabled = !busy && (PendingFilters || pane.Search.Text.Length != 0 ||
+                pane.Untagged.IsChecked == true || snapshot?.Scope != null);
+        }
     }
 
     private Task ApplySearchAsync() => FilterAsync(snapshot?.Scope);
@@ -131,15 +155,26 @@ public sealed partial class MainWindow
 
     private StackPanel FilterSummary(Snapshot source)
     {
-        var summary = Label($"{source.Matches:N0} of {source.Total:N0}  ·  {source.WithoutTags:N0} untagged");
-        var file = Caption(Selection(source));
-        file.VerticalAlignment = VerticalAlignment.Center;
-        ToolTipService.SetToolTip(file, file.Text);
-        var clear = ActionButton("Clear group", () => FilterAsync(null));
-        clear.Visibility = ShowIf(source.Scope != null);
-        var status = new StackPanel { Spacing = 4, Children = { Row(summary, file, clear) } };
+        static StackPanel Count(string name, int count) => new()
+        {
+            Spacing = 2, Children = { RustyUi.Cell(name, numeric: true, muted: true), RustyUi.Cell($"{count:N0}", numeric: true) }
+        };
+        var counts = RustyUi.Cells((Count("In file", source.Total), .8), (Count("Matching", source.Matches), 1),
+            (Count("Untagged matches", source.WithoutTags), 1.55));
+        var file = Heading(source.File);
+        file.IsTextSelectionEnabled = true;
+        ToolTipService.SetToolTip(file, Selection(source));
+        FrameworkElement identity = file;
+        if (source.Scope is { } scope)
+        {
+            var group = RustyUi.Cell($"{scope.Dimension}: {Display(scope.Value)}", muted: true);
+            var info = new StackPanel { Spacing = 2, Children = { file, group } };
+            identity = WithAction(info, ActionButton("Clear group", () => FilterAsync(null)));
+        }
+        var status = new StackPanel { Spacing = 6, Children = { RustyUi.Pair(identity, counts, 635, 1.05) } };
         if (source.Partial)
-            status.Children.Add(Note("Partial export  •  This file indicates more results. Counts apply to this page only."));
+            status.Children.Add(Row(RustyUi.Badge("Partial export"),
+                Note("More results were indicated. Counts apply only to the resources in this file."), new Grid()));
         return status;
     }
 }

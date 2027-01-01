@@ -34,12 +34,14 @@ public sealed partial class MainWindow
             Text = value.Length == 0 ? "(empty)" : value.Replace('\0', '␀'), TextWrapping = TextWrapping.Wrap,
             IsTextSelectionEnabled = true
         };
-        var key = Note(label);
+        var key = Note(label.Replace('\0', '␀'));
+        key.IsTextSelectionEnabled = true;
         var field = new StackPanel { Spacing = 3, Children = { key, text } };
-        var copy = IconButton("\uE8C8", $"Copy {label}");
+        var copy = IconButton("\uE8C8", $"Copy {key.Text}");
+        copy.VerticalAlignment = VerticalAlignment.Top;
         copy.IsEnabled = value.Length > 0;
         copy.Click += async (_, _) => await GuardAsync(() => CopyLocalAsync(value));
-        return Row(new Grid(), field, copy);
+        return WithAction(field, copy);
     }
 
     private async Task ShowDetailsAsync(Snapshot source, Entry row)
@@ -49,20 +51,33 @@ public sealed partial class MainWindow
         if (snapshot != source || selected != row) return;
         var name = Heading(row.Name);
         name.TextWrapping = TextWrapping.Wrap;
+        name.IsTextSelectionEnabled = true;
         var content = new StackPanel { Spacing = 12, Children =
         {
-            name, ActionButton("Inspect resource ID", () => UseInventoryIdAsync(item.Id), true),
+            WithAction(name, ActionButton("Inspect ID", () => UseInventoryIdAsync(item.Id), true)),
             Field("Type", item.Type)
         }};
-        if (item.Location.Length != 0) content.Children.Add(Field("Location", item.Location));
-        if (item.ResourceGroup.Length != 0) content.Children.Add(Field("Resource group", item.ResourceGroup));
+        var placement = new List<FrameworkElement>();
+        if (item.Location.Length != 0) placement.Add(Field("Location", item.Location));
+        if (item.ResourceGroup.Length != 0) placement.Add(Field("Resource group", item.ResourceGroup));
+        if (placement.Count != 0) content.Children.Add(RustyUi.Tiles(placement, 175, 2));
         if (item.SubscriptionId.Length != 0) content.Children.Add(Field("Subscription", item.SubscriptionId));
         content.Children.Add(Field("Resource ID", item.Id));
-        content.Children.Add(Heading($"Tags ({item.Tags.Count:N0})"));
-        if (item.Tags.Count == 0) content.Children.Add(Note("No tags recorded in this file."));
-        foreach (var (key, value) in item.Tags) content.Children.Add(Field(key, value));
+        content.Children.Add(WithAction(Heading("Tags"), RustyUi.Badge($"{item.Tags.Count:N0}")));
+        content.Children.Add(item.Tags.Count == 0
+            ? Note("No tags recorded in this file.")
+            : RustyUi.Tiles(item.Tags.Select(tag => Field(tag.Key, tag.Value)), 220, 2));
         details.Content = Card(content);
         details.ChangeView(null, 0, null, true);
+    }
+
+    private static Grid GroupColumns(FrameworkElement name, FrameworkElement count, FrameworkElement share, FrameworkElement arrow)
+    {
+        var columns = RustyUi.Cells((name, 3), (count, .7), (share, 1.65));
+        columns.ColumnDefinitions[1].MinWidth = 68;
+        columns.ColumnDefinitions[1].MaxWidth = 100;
+        columns.ColumnDefinitions[2].MinWidth = 120;
+        return WithAction(columns, arrow);
     }
 
     private async Task ShowGroupsAsync(Snapshot source, int page)
@@ -83,28 +98,34 @@ public sealed partial class MainWindow
             grouping = value;
             await GuardAsync(() => ShowGroupsAsync(source, 0));
         };
-        var header = Line(select, Label($"{totals.Count:N0} groups  ·  {source.Matches:N0} resources"));
-        var intro = new StackPanel { Spacing = 6, Children =
+        var controls = RustyUi.Toolbar(Note("Group by"), select, RustyUi.Badge($"{totals.Count:N0} groups"));
+        if (totals.Count == 0)
         {
-            header, Note("Select a row to filter the inventory. This replaces any previous group, keeping search and tag filters.")
-        }};
-        if (dimension == "Group name") intro.Children.Add(Note("Equal group names across subscriptions are combined."));
-        var list = new ListView { SelectionMode = ListViewSelectionMode.None, IsItemClickEnabled = true };
+            groupResults.Content = WithHeader(controls, EmptyMatches(source));
+            return;
+        }
+        string hint = "Select a group to filter the inventory. This replaces any previous group and keeps search and tag filters.";
+        if (dimension == "Group name") hint += " Equal names across subscriptions are combined.";
+        var intro = RustyUi.Pair(controls, Note(hint), 715, .92);
+        var titles = TableHeader(GroupColumns(RustyUi.Cell(dimension, muted: true),
+            RustyUi.Cell("Resources", numeric: true, muted: true),
+            RustyUi.Cell("Share of matches", numeric: true, muted: true), new Grid { Width = 12 }));
+        var list = new ListView
+        {
+            SelectionMode = ListViewSelectionMode.None, IsItemClickEnabled = true, ItemContainerStyle = StyleFor("ResultItem")
+        };
         AutomationProperties.SetName(list, $"Resource counts by {dimension}");
-        if (totals.Count == 0) list.Header = Note("No matching resources. Reset the filters or open a different file.");
         foreach (var group in totals.Rows)
         {
             string label = Display(group.Value);
-            string total = $"{group.Count:N0}  ·  {group.Percent:N1}%";
-            var bar = new ProgressBar { Value = group.Percent, Minimum = 0, Maximum = 100 };
+            var bar = new ProgressBar { Value = group.Percent, Minimum = 0, Maximum = 100, VerticalAlignment = VerticalAlignment.Center };
             AutomationProperties.SetName(bar, $"Share of matching resources in {label}");
-            var cells = new StackPanel
-            {
-                Tag = group, Spacing = 5, Padding = new(0, 8, 0, 8),
-                Children = { Row(new FontIcon { Glyph = "\uE76C", FontSize = 12 }, Label(label), Caption(total)), bar }
-            };
-            ToolTipService.SetToolTip(cells, label);
-            AutomationProperties.SetName(cells, $"{label} · {total}. Show these resources.");
+            var fraction = WithAction(bar, RustyUi.Cell($"{group.Percent:N1}%", numeric: true));
+            fraction.ColumnDefinitions[1].MinWidth = 60;
+            var cells = GroupColumns(RustyUi.Cell(label), RustyUi.Cell($"{group.Count:N0}", numeric: true), fraction,
+                new FontIcon { Glyph = "\uE76C", FontSize = 12, Width = 12 });
+            cells.Tag = group;
+            AutomationProperties.SetName(cells, $"{label} · {group.Count:N0} resources · {group.Percent:N1}%. Show these resources.");
             list.Items.Add(cells);
         }
         list.ItemClick += async (_, e) =>
@@ -112,13 +133,7 @@ public sealed partial class MainWindow
             if (snapshot == source && e.ClickedItem is FrameworkElement { Tag: Group group })
                 await GuardAsync(() => FilterAsync(new Scope(dimension, group.Value), showInventory: true));
         };
-        var panel = new Grid { RowSpacing = 10 };
-        panel.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        panel.RowDefinitions.Add(new());
-        var table = WithFooter(list, Pager(totals.Page, totals.Pages, target => ShowGroupsAsync(source, target)));
-        Grid.SetRow(table, 1);
-        panel.Children.Add(intro);
-        panel.Children.Add(table);
-        groupResults.Content = panel;
+        var pager = Pager(totals.Page, totals.Pages, target => ShowGroupsAsync(source, target));
+        groupResults.Content = WithHeader(intro, WithFooter(WithHeader(titles, list), pager));
     }
 }
