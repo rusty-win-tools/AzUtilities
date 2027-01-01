@@ -71,6 +71,13 @@ Parsing, grouping and filtering work offline. No credentials, cloud API calls or
 
 Files are limited to 16 MiB and 25,000 resources. Each row needs a valid string `id`; `location` and `tags` are optional. Tags must be a map of at most 50 nonempty names to string values (up to 2,048 UTF-8 bytes per field). Duplicate resource IDs, invalid rows and malformed JSON reject the import without replacing the open snapshot. The app derives type, name and scope from the ID, keeps location and tags, and ignores other properties.
 
+## App updates
+
+**App updates > Check for updates** compares this copy with the latest stable release on GitHub.
+Turn on **Check automatically** for daily checks while the app is open and an in-app notice for each new version.
+Checks are optional and off by default. They request only this app's public release address, never upload
+your files or install anything. Check preferences and results are saved locally.
+
 ## Worksets and offline guide
 
 Open **Worksets** from the sidebar or press **Ctrl+Alt+J**. Search page names,
